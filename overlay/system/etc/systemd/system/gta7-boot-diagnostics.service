@@ -1,0 +1,14 @@
+[Unit]
+Description=Capture early gta7litewifi boot diagnostics
+After=local-fs.target systemd-journald.service
+Before=graphical.target
+ConditionPathExists=/usr/libexec/gta7-boot-diagnostics
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/gta7-boot-diagnostics
+TimeoutStartSec=5s
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

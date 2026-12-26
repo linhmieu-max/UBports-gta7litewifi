@@ -1,0 +1,106 @@
+#!/bin/sh
+
+# Copyright (C) 2016 Canonical Ltd
+# Copyright (C) 2021 UBports Foundation
+#
+# This program is free software; you can redistribute it and/or
+# modify it under the terms of the GNU General Public License as
+# published by the Free Software Foundation; either version 2 of the
+# License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+# Lesser General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program; if not, see <http://www.gnu.org/licenses/>.
+
+# Licensing footnote: this script is originally from Debian packaging
+# of Ubuntu's gnome-session source package. However, neither the script
+# nor the package's debian/copyright file mentions any copyright owner
+# of this script. So, we have to assume that this file caries the same
+# license as the rest of gnome-session (GPL-2+). The copyright owner is
+# assumed to by Canonical as the work is done by their employee (at the
+# time), and the copyright year is infered from git commit history of the
+# file at the time the file was copied.
+
+set -e
+
+: "${XDG_RUNTIME_DIR:=/run/user/$(id -u)}"
+export XDG_RUNTIME_DIR
+DBUS_USER_SOCKET="$XDG_RUNTIME_DIR/bus"
+export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$DBUS_USER_SOCKET}"
+_user_bus_attempt=0
+while [ "$_user_bus_attempt" -lt 100 ]; do
+    if [ -S "$DBUS_USER_SOCKET" ] && systemctl --user show-environment >/dev/null 2>&1; then
+        break
+    fi
+    sleep 0.1
+    _user_bus_attempt=$((_user_bus_attempt + 1))
+done
+if [ "$_user_bus_attempt" -ge 100 ]; then
+    echo "Timed out waiting for the systemd user D-Bus socket: $DBUS_USER_SOCKET" >&2
+    exit 1
+fi
+dbus-update-activation-environment --systemd --all
+
+TARGET_UNIT="$1"
+
+# clean-up upstart env, if the last session was run with upstart
+# without session systemd restart
+unset UPSTART_SESSION
+systemctl --user unset-environment UPSTART_SESSION
+
+# some old Qt programs still check this long-deprecated env var
+dbus-update-activation-environment --systemd GNOME_DESKTOP_SESSION_ID=this-is-deprecated
+
+# stop any lingering active units from a previous session
+systemctl --user stop graphical-session.target graphical-session-pre.target
+
+# robustness: if the previous graphical session left some failed units,
+# reset them so that they don't break this startup
+for unit in $(systemctl --user --no-legend --state=failed list-units | cut -f1 -d' '); do
+    if [ "$(systemctl --user show -p PartOf --value $unit)" = "graphical-session.target" ]; then
+        systemctl --user reset-failed $unit
+    fi
+done
+
+# FIXME: synthesize After=graphical-session-pre.target dependencies until this
+# can be done declaratively (https://github.com/systemd/systemd/issues/3750)
+# This could be a generator, but we don't want to penalize non-graphical logins
+# with this.
+systemctl --user list-unit-files --no-legend | while read unit status _; do
+    [ "${unit%.service}" != "$unit" ] || continue
+    [ "$status" != "$disabled" ] || continue
+    if [ "$(systemctl --user show -p PartOf --value $unit)" = "graphical-session.target" ]; then
+        mkdir -p "$XDG_RUNTIME_DIR/systemd/user/${unit}.d"
+        printf '[Unit]\nAfter=graphical-session-pre.target\n' > "$XDG_RUNTIME_DIR/systemd/user/${unit}.d/graphical-session-pre.conf"
+    fi
+done
+systemctl --user daemon-reload
+
+stop_session() {
+    ret=$?
+
+    # Prevent this function from being run twice and allows canceling cleanup
+    # in case it got stuck.
+    trap - EXIT HUP INT QUIT TERM
+
+    dbus-update-activation-environment --systemd GNOME_DESKTOP_SESSION_ID=
+
+    # Stops our target unit and graphical-session-pre.target.
+    # If configured correctly, the desktop environment will be stopped.
+    # If this is an X session, this also has a side effect of preventing
+    # X server from shuting down until those (graphical) units are down.
+    systemctl --user stop "$TARGET_UNIT" graphical-session-pre.target
+
+    exit $ret
+}
+
+trap stop_session EXIT HUP INT QUIT TERM
+
+# Ensure all cleanups are run until the end even one of the command fails.
+set +e
+
+systemctl --user start --wait "$TARGET_UNIT"

@@ -1,13 +1,11 @@
 #!/bin/bash
-set -xe
+set -euo pipefail
 
-# Clone build tools if not present
+cd "$(dirname "$0")"
+
+# The adaptation build tools are not vendored; fetch them once.
 [ -d build ] || git clone https://gitlab.com/ubports/community-ports/halium-generic-adaptation-build-tools build
 
-# Copy halium.config to kernel source if KERNEL_SRC is set
-if [ -n "$KERNEL_SRC" ] && [ -f halium.config ]; then
-    echo "Copying halium.config to $KERNEL_SRC/arch/arm64/configs/"
-    cp halium.config "$KERNEL_SRC/arch/arm64/configs/"
-fi
-
-./build/build.sh "$@"
+# OpenSSL 3 compatibility for the Linux 4.19 scripts/extract-cert host tool.
+# Keep the verified define scoped to this build invocation; do not modify build/.
+HOSTCFLAGS=-DOPENSSL_ENGINE_STUBS exec ./build/build.sh "$@"

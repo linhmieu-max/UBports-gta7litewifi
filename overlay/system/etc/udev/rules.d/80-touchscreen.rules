@@ -1,6 +1,8 @@
 # Touchscreen
-SUBSYSTEM=="input", ATTRS{name}=="sec_touchscreen", ENV{ID_INPUT_TOUCHSCREEN}="1"
+SUBSYSTEM=="input", ATTRS{name}=="sec_touchscreen*", ENV{ID_INPUT_TOUCHSCREEN}="1"
+SUBSYSTEM=="input", ATTRS{name}=="himax-touchscreen", ENV{ID_INPUT_TOUCHSCREEN}="1"
 SUBSYSTEM=="input", ATTRS{name}=="mtk-tpd", ENV{ID_INPUT_TOUCHSCREEN}="1"
+SUBSYSTEM=="input", ATTRS{name}=="fts_ts", ENV{ID_INPUT_TOUCHSCREEN}="1"
 
 # Keys
 SUBSYSTEM=="input", ATTRS{name}=="mtk-kpd", ENV{ID_INPUT_KEY}="1"

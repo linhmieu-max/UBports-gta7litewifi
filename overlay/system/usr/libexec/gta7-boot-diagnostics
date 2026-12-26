@@ -1,0 +1,194 @@
+#!/bin/sh
+
+set +e
+umask 077
+
+BOOT_ID="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
+[ -n "$BOOT_ID" ] || BOOT_ID="unknown-$(cat /proc/uptime 2>/dev/null | tr ' .' '--')"
+LOG_DIR=/var/log/gta7-bringup
+if ! mkdir -p "$LOG_DIR" 2>/dev/null; then
+    LOG_DIR=/run/gta7-bringup
+    mkdir -p "$LOG_DIR" || exit 0
+fi
+LOG_FILE="$LOG_DIR/boot-$BOOT_ID.log"
+exec >>"$LOG_FILE" 2>&1
+
+PHABLET_UID="$(id -u phablet 2>/dev/null)"
+PHABLET_HOME="$(getent passwd phablet 2>/dev/null | cut -d: -f6)"
+
+echo "gta7 boot diagnostics started: boot_id=$BOOT_ID"
+echo 'capture_window=until-service-stop interval=10s snapshots=unbounded'
+echo "phablet_uid=${PHABLET_UID:-unavailable} phablet_home=${PHABLET_HOME:-unavailable}"
+echo "host_realtime=$(date -Ins 2>&1)"
+echo "kernel_boot_id=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
+echo "kernel_uptime=$(cat /proc/uptime 2>/dev/null)"
+echo '--- clock synchronization state (wall clock may be unset offline) ---'
+timedatectl show -p Timezone -p LocalRTC -p NTPSynchronized \
+    -p NTP -p CanNTP -p TimeUSec -p RTCTimeUSec 2>&1 || true
+systemctl is-active systemd-timesyncd.service 2>&1 || true
+echo '--- relevant package versions ---'
+if command -v dpkg-query >/dev/null 2>&1; then
+    dpkg-query -W -f='${binary:Package}=${Version}\n' \
+        lomiri qtmir lightdm systemd libqtmirserver1 2>&1 || true
+fi
+
+user_session_snapshot() {
+    [ -n "$PHABLET_UID" ] || return 0
+    USER_RUNTIME="/run/user/$PHABLET_UID"
+    USER_BUS="$USER_RUNTIME/bus"
+    echo "phablet runtime: $USER_RUNTIME"
+    ls -ld "$USER_RUNTIME" "$USER_BUS" 2>&1 || true
+    if [ -S "$USER_BUS" ] && command -v runuser >/dev/null 2>&1; then
+        echo '--- phablet user manager ---'
+        runuser -u phablet -- env \
+            XDG_RUNTIME_DIR="$USER_RUNTIME" \
+            DBUS_SESSION_BUS_ADDRESS="unix:path=$USER_BUS" \
+            systemctl --user --no-pager --failed 2>&1 || true
+        runuser -u phablet -- env \
+            XDG_RUNTIME_DIR="$USER_RUNTIME" \
+            DBUS_SESSION_BUS_ADDRESS="unix:path=$USER_BUS" \
+            systemctl --user is-active lomiri-full-greeter.service \
+            lomiri-shell.service lomiri-full-shell.service 2>&1 || true
+    else
+        echo 'phablet user bus is not ready; user-manager query skipped'
+    fi
+    echo '--- phablet journal ---'
+    journalctl -b "_UID=$PHABLET_UID" -n 100 --no-pager \
+        -o short-monotonic 2>&1 || true
+    if [ -n "$PHABLET_HOME" ]; then
+        for file in "$PHABLET_HOME/.xsession-errors" \
+            "$PHABLET_HOME/.cache/upstart/lomiri.log"; do
+            [ -f "$file" ] || continue
+            echo "### $file"
+            tail -100 "$file" 2>&1
+        done
+    fi
+}
+
+graphics_environment_snapshot() {
+    echo '--- graphics environment ---'
+    if [ -n "$PHABLET_UID" ] && \
+        [ -S "/run/user/$PHABLET_UID/bus" ] && \
+        command -v runuser >/dev/null 2>&1; then
+        runuser -u phablet -- env \
+            XDG_RUNTIME_DIR="/run/user/$PHABLET_UID" \
+            DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$PHABLET_UID/bus" \
+            systemctl --user show-environment 2>&1 | \
+            grep -E '^(HYBRIS_EGLPLATFORM|MIR_SERVER_GRAPHICS_PLATFORM|EGL_PLATFORM|HYBRIS_ALLOCATOR|QT_OPENGL)=' || true
+    else
+        echo 'phablet user manager is not ready; graphics environment query skipped'
+    fi
+
+    echo '--- vendor and GL runtime libraries ---'
+    for library in \
+        /vendor/lib64/egl/libEGL_mtk.so \
+        /vendor/lib64/egl/libGLESv2_mtk.so \
+        /vendor/lib64/egl/libGLES_meow.so \
+        /vendor/lib64/libIMGegl.so \
+        /vendor/lib64/hw/gralloc.rogue.so \
+        /vendor/lib64/libpq_cust.so \
+        /vendor/lib64/libpq_cust_base.so \
+        /usr/lib/aarch64-linux-gnu/libGL.so \
+        /usr/lib/aarch64-linux-gnu/libGL.so.1; do
+        ls -l "$library" 2>&1 || true
+    done
+
+    echo '--- loaded GPU kernel modules ---'
+    gpu_module_found=0
+    for module in /sys/module/*pvr* /sys/module/*gpu*; do
+        [ -e "$module" ] || continue
+        echo "$module"
+        gpu_module_found=1
+    done
+    [ "$gpu_module_found" -eq 1 ] || echo 'no PVR/GPU-named kernel module directory found'
+}
+
+usb_snapshot() {
+    echo '--- USB gadget and debug transport ---'
+    for node in \
+        /sys/class/android_usb/android0/state \
+        /sys/class/android_usb/android0/functions \
+        /sys/class/android_usb/android0/enable \
+        /sys/class/udc/*/state \
+        /sys/kernel/config/usb_gadget/*/UDC; do
+        [ -r "$node" ] || continue
+        printf '%s: ' "$node"
+        cat "$node" 2>&1
+    done
+    if command -v getprop >/dev/null 2>&1; then
+        getprop 2>/dev/null | grep -E '^\[(sys\.usb\.|persist\.sys\.usb\.|init\.svc\.adbd|service\.adb\.)' || true
+    fi
+    for unit in usb-moded.service usb-moded-ssh.service \
+        usb-moded-udhcpd.service mtp-server-usb-moded-watcher.service \
+        adbd.service; do
+        printf '%s: ' "$unit"
+        systemctl is-active "$unit" 2>&1 || true
+    done
+    systemctl --no-pager --full status usb-moded.service \
+        mtp-server-usb-moded-watcher.service 2>&1 | tail -60 || true
+}
+
+input_power_snapshot() {
+    echo '--- input devices and power-key handling ---'
+    if [ -r /proc/bus/input/devices ]; then
+        cat /proc/bus/input/devices
+    else
+        echo '/proc/bus/input/devices unavailable'
+    fi
+    for name_file in /sys/class/input/event*/device/name; do
+        [ -r "$name_file" ] || continue
+        event_name="$(cat "$name_file" 2>/dev/null)"
+        case "$event_name" in
+            *key*|*Key*|*pmic*|*PMIC*)
+                event_dir="${name_file%/device/name}"
+                echo "$(basename "$event_dir"): $event_name"
+                cat "$event_dir/device/uevent" 2>/dev/null || true
+                ;;
+        esac
+    done
+    if [ -e /etc/systemd/logind.conf ]; then
+        stat -c 'logind.conf mode=%a owner=%U:%G' /etc/systemd/logind.conf 2>&1 || true
+        grep -nE '^[[:space:]]*(HandlePowerKey|PowerKeyIgnoreInhibited)=' \
+            /etc/systemd/logind.conf 2>&1 || true
+    fi
+    echo '--- recent logind button decisions ---'
+    journalctl -b -u systemd-logind.service -n 40 --no-pager \
+        -o short-monotonic 2>&1 || true
+}
+
+snapshot() {
+    echo
+    echo "===== SNAPSHOT $1 $(date -Ins 2>&1) ====="
+    printf 'uptime: '; cat /proc/uptime
+    printf 'cmdline: '; cat /proc/cmdline
+    echo '--- key units ---'
+    for unit in systemd-journald.service lxc-android-config.service lxc.service \
+        lightdm.service lomiri-system-compositor.service bluetooth.service \
+        bluebinder.service usb-moded.service usb-moded-ssh.service \
+        mtp-server-usb-moded-watcher.service; do
+        printf '%s: ' "$unit"
+        systemctl is-active "$unit" 2>&1 || true
+    done
+    systemctl --no-pager --full status lightdm.service \
+        lomiri-system-compositor.service 2>&1 | tail -100 || true
+    echo '--- failed units ---'
+    systemctl --failed --no-legend --no-pager 2>&1 || true
+    echo '--- processes ---'
+    ps -A -o pid,ppid,stat,comm,args 2>&1 || ps 2>&1
+    echo '--- recent journal ---'
+    journalctl -b -n 100 --no-pager -o short-monotonic 2>&1 || true
+    input_power_snapshot
+    echo '--- graphical session diagnostics ---'
+    user_session_snapshot
+    graphics_environment_snapshot
+    usb_snapshot
+}
+
+trap 'echo "diagnostics service stopping at uptime=$(cat /proc/uptime 2>/dev/null)"; sync -f "$LOG_FILE" 2>/dev/null || sync; exit 0' TERM INT HUP
+i=0
+while :; do
+    snapshot "$i"
+    i=$((i + 1))
+    sync -f "$LOG_FILE" 2>/dev/null || sync
+    sleep 10
+done
