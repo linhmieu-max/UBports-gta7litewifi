@@ -25,7 +25,7 @@
 
 ## Current Status
 
-**Current Stage:** DISCONTINUES
+**Current Stage:** CONTINUE
 
 ![UBports on Samsung Galaxy Tab A7 Lite](./refs//LOGO.png)
 
