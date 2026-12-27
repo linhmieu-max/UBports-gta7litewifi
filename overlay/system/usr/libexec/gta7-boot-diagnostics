@@ -74,7 +74,7 @@ graphics_environment_snapshot() {
             XDG_RUNTIME_DIR="/run/user/$PHABLET_UID" \
             DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$PHABLET_UID/bus" \
             systemctl --user show-environment 2>&1 | \
-            grep -E '^(HYBRIS_EGLPLATFORM|MIR_SERVER_GRAPHICS_PLATFORM|EGL_PLATFORM|HYBRIS_ALLOCATOR|QT_OPENGL)=' || true
+            grep -E '^(LD_PRELOAD|HYBRIS_EGLPLATFORM|MIR_SERVER_GRAPHICS_PLATFORM|EGL_PLATFORM|HYBRIS_ALLOCATOR|QT_OPENGL)=' || true
     else
         echo 'phablet user manager is not ready; graphics environment query skipped'
     fi
