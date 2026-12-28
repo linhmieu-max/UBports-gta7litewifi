@@ -1,4 +1,5 @@
 \# STILL WIP\*  
+
 !\[Samsung Galaxy Tab A7 Lite\](./refs//MAIN.png)  
    
    
