@@ -26,9 +26,12 @@
 ## Current Status
 
 **Current Stage:** fix lomiri to starting desktop
-maybe this port can get ubuntu touch bootable on this tablet,because Lenovo m10 gen 2 HD use same Helio P22T,PowerVR GE8320 but everthing almost work
+
 
 ![UBports on Samsung Galaxy Tab A7 Lite](./refs//LOGO.png)
+
+> **** maybe this port can get ubuntu touch bootable on this tablet,because Lenovo m10 gen 2 HD use same Helio P22T,PowerVR GE8320 but everthing almost work"
+
 
 
 
