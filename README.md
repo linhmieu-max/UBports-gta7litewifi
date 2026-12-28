@@ -8,7 +8,7 @@
 
 | Component | Specification |
 |-----------|--------------|
-| **Chipset** | Mediatek MT6765/MT8768 Helio P22T |
+| **Chipset** | Mediatek MT8768 (Helio P22T) |
 | **GPU** | PowerVR GE8320 |
 | **RAM** | 2/3/4 GB |
 | **Storage** | 32/64 GB |
@@ -26,77 +26,69 @@
 ## Current Status
 
 **Current Stage:** fix lomiri to starting desktop
+maybe this port can get ubuntu touch bootable on this tablet,because Lenovo m10 gen 2 HD use same Helio P22T,PowerVR GE8320 but everthing almost work
 
 ![UBports on Samsung Galaxy Tab A7 Lite](./refs//LOGO.png)
 
 
 
- ## 🔓 Unlock Bootloader
+ ## Unlock Bootloader first
 
 
 > **Note:** find video tutorials on YouTube by searching "unlock bootloader Samsung"
 
-✅ **Your device bootloader is now unlocked!**
 
 ---
 
-## 📥 Build Guide 
+## Build Guide 
 
-### !!!install Custom recovery before it!!!
+### you must have a custom recovery or heimdall (you will need it later)
 ### Step 1: Build Ubuntu Touch 
 
 ```bash
 ./build.sh
 ```
+configure & build boot.img
+
 
 ```bash
 
  ./build/prepare-fake-ota.sh out/device_gta7litewifi_usrmerge.tar.xz ota   
 ```
 
+download rootfs and merge overlay folder to tarball
+
 ```bash
 ./build/system-image-from-ota.sh ota/ubuntu_command images
 ```
 
-## 📥 Flash guide
-### Step 1: Flash Boot Image
+convert tarball into flashable file
 
-```bash
+if you done, let do next step
+## Flash guide
+reboot to fastbootd or donwload mode (if use heimdall) then flash boot.img
+
+
+```bash (for fastboot)
 fastboot flash boot images/boot.img
 ```
 
-### Step 2: Flash Recovery 
-
-```bash
-fastboot flash revovery recovery.img
-```
-
-### Step 4: Enter Fastboot Mode
-
-Hold **VOLUME UP + POWER BUTTON** simultaneously until you enter RECOVERY mode.
-
-go Advanded > Enter fastboot
-
-![UBports recovery on Samsung Galaxy Tab A7 Lite](./refs//RECOVERY.png)
-**UBports recovery on Samsung Galaxy Tab A7 Lite (gta7lite/gta7litewifi)**
-
-### Step 5: Format Userdata
+(this must need to load halium ramdisk and kernel)
 
 
 ```bash
 fastboot format:ext4 userdata
 ```
-
-### Step 6: install System
+this partion must format to ext4 for ubuntu touch can use storage
 
 ```bash
-fastboot flash system images/rootfs.img
+fastboot flash system images/system.img
 ```
+flash system image
 
-### Step 11: Reboot
 
 ```bash
 fastboot reboot
 ```
-
-reboot and try debug it
+done! you install it!
+reboot next
