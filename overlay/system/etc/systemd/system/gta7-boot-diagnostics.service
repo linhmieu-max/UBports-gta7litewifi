@@ -6,6 +6,7 @@ ConditionPathExists=/usr/libexec/gta7-boot-diagnostics
 
 [Service]
 Type=simple
+ExecStartPre=/usr/libexec/gta7-configure-core-capture
 ExecStart=/usr/libexec/gta7-boot-diagnostics
 TimeoutStartSec=5s
 Nice=10

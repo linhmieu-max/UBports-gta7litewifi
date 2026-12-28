@@ -1,0 +1,67 @@
+#!/bin/sh
+
+set +e
+umask 077
+
+BOOT_ID="${GTA7_BOOT_ID:-$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)}"
+[ -n "$BOOT_ID" ] || BOOT_ID="unknown-$(cat /proc/uptime 2>/dev/null | tr ' .' '--')"
+PHABLET_UID="${GTA7_CORE_DUMP_UID:-$(id -u phablet 2>/dev/null)}"
+PHABLET_GID="${GTA7_CORE_DUMP_GID:-$(id -g phablet 2>/dev/null)}"
+CORE_DUMP_ROOT="${GTA7_CORE_DUMP_ROOT:-/data/system-data/gta7-coredumps}"
+CORE_PATTERN_FILE="${GTA7_CORE_PATTERN_FILE:-/proc/sys/kernel/core_pattern}"
+
+if [ "${1:-}" = '--allow-greeter-start' ]; then
+    CORE_BOOT_DIR="$CORE_DUMP_ROOT/$BOOT_ID"
+    if [ ! -d "$CORE_BOOT_DIR" ]; then
+        echo "core directory unavailable for boot_id=$BOOT_ID; allowing greeter without one-shot guard"
+        exit 0
+    fi
+    if (set -C; : > "$CORE_BOOT_DIR/greeter-started") 2>/dev/null; then
+        echo "first greeter start permitted for boot_id=$BOOT_ID"
+        exit 0
+    fi
+    echo "greeter start blocked: one diagnostic start already used for boot_id=$BOOT_ID"
+    exit 1
+fi
+
+echo "gta7 core capture preparation: boot_id=$BOOT_ID"
+printf 'kernel.core_pattern before: '
+cat "$CORE_PATTERN_FILE" 2>&1 || true
+
+case "$PHABLET_UID" in
+    ''|*[!0-9]*)
+        echo 'core capture disabled: numeric phablet UID unavailable'
+        exit 0
+        ;;
+esac
+case "$PHABLET_GID" in
+    ''|*[!0-9]*)
+        echo 'core capture disabled: numeric phablet GID unavailable'
+        exit 0
+        ;;
+esac
+
+if ! install -d -o 0 -g 0 -m 0711 "$CORE_DUMP_ROOT"; then
+    echo "core capture disabled: cannot prepare $CORE_DUMP_ROOT"
+    exit 0
+fi
+CORE_BOOT_DIR="$CORE_DUMP_ROOT/$BOOT_ID"
+if ! install -d -o "$PHABLET_UID" -g "$PHABLET_GID" -m 0700 "$CORE_BOOT_DIR"; then
+    echo "core capture disabled: cannot prepare $CORE_BOOT_DIR"
+    exit 0
+fi
+
+CORE_PATTERN="$CORE_BOOT_DIR/core.%e.%p"
+if ! printf '%s\n' "$CORE_PATTERN" > "$CORE_PATTERN_FILE" 2>/dev/null; then
+    echo "core capture disabled: cannot set $CORE_PATTERN_FILE"
+    exit 0
+fi
+CORE_PATTERN_ACTUAL="$(cat "$CORE_PATTERN_FILE" 2>/dev/null)"
+if [ "$CORE_PATTERN_ACTUAL" != "$CORE_PATTERN" ]; then
+    echo "core capture disabled: core_pattern read-back mismatch: ${CORE_PATTERN_ACTUAL:-unavailable}"
+    exit 0
+fi
+
+stat -c 'core directory mode=%a owner=%u:%g path=%n' "$CORE_BOOT_DIR" 2>&1 || true
+echo "core capture armed: pattern=$CORE_PATTERN limit=128MiB greeter-start-limit=1-per-boot"
+exit 0

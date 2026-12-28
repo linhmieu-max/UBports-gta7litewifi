@@ -22,6 +22,11 @@ echo "phablet_uid=${PHABLET_UID:-unavailable} phablet_home=${PHABLET_HOME:-unava
 echo "host_realtime=$(date -Ins 2>&1)"
 echo "kernel_boot_id=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
 echo "kernel_uptime=$(cat /proc/uptime 2>/dev/null)"
+echo '--- kernel core-dump settings (configured by ExecStartPre) ---'
+printf 'kernel.core_pattern: '
+cat /proc/sys/kernel/core_pattern 2>&1 || true
+printf 'fs.suid_dumpable: '
+cat /proc/sys/fs/suid_dumpable 2>&1 || true
 echo '--- clock synchronization state (wall clock may be unset offline) ---'
 timedatectl show -p Timezone -p LocalRTC -p NTPSynchronized \
     -p NTP -p CanNTP -p TimeUSec -p RTCTimeUSec 2>&1 || true
@@ -30,6 +35,17 @@ echo '--- relevant package versions ---'
 if command -v dpkg-query >/dev/null 2>&1; then
     dpkg-query -W -f='${binary:Package}=${Version}\n' \
         lomiri qtmir lightdm systemd libqtmirserver1 2>&1 || true
+fi
+echo '--- DeviceInfo detection and YAML selection ---'
+if command -v device-info >/dev/null 2>&1; then
+    (
+        set -a
+        [ -r /etc/environment ] && . /etc/environment
+        set +a
+        DEVICEINFO_DEBUG=2 device-info 2>&1
+    ) || true
+else
+    echo 'device-info command is unavailable'
 fi
 
 user_session_snapshot() {
@@ -74,7 +90,7 @@ graphics_environment_snapshot() {
             XDG_RUNTIME_DIR="/run/user/$PHABLET_UID" \
             DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$PHABLET_UID/bus" \
             systemctl --user show-environment 2>&1 | \
-            grep -E '^(LD_PRELOAD|HYBRIS_EGLPLATFORM|MIR_SERVER_GRAPHICS_PLATFORM|EGL_PLATFORM|HYBRIS_ALLOCATOR|QT_OPENGL)=' || true
+            grep -E '^(LD_PRELOAD|HYBRIS_EGLPLATFORM|MIR_SERVER_GRAPHICS_PLATFORM|EGL_PLATFORM|HYBRIS_ALLOCATOR|QT_OPENGL|DEVICEINFO_DEVICE_NAME|DEVICEINFO_DEVICE_PATH|DEVICEINFO_CONFIG_PATH|DEVICEINFO_DEBUG|ANDROID_ROOT)=' || true
     else
         echo 'phablet user manager is not ready; graphics environment query skipped'
     fi
@@ -101,6 +117,54 @@ graphics_environment_snapshot() {
         gpu_module_found=1
     done
     [ "$gpu_module_found" -eq 1 ] || echo 'no PVR/GPU-named kernel module directory found'
+}
+
+capture_target_process() {
+    pid="$1"
+    comm="$2"
+    proc_dir="${GTA7_PROC_ROOT:-/proc}/$pid"
+    [ -r "$proc_dir/environ" ] || return 0
+
+    {
+        echo
+        echo "===== TARGET PROCESS pid=$pid comm=$comm uptime=$(cat /proc/uptime 2>/dev/null) ====="
+        printf 'exe: '
+        readlink "$proc_dir/exe" 2>&1 || true
+        printf 'cmdline: '
+        tr '\000' ' ' < "$proc_dir/cmdline" 2>/dev/null
+        echo
+        echo '--- process status ---'
+        grep -E '^(Name|State|Pid|PPid|Uid|Gid|VmRSS|VmSize|Threads):' \
+            "$proc_dir/status" 2>/dev/null || true
+        echo '--- process core-dump limit ---'
+        grep -E '^Max core file size' "$proc_dir/limits" 2>/dev/null || true
+        printf 'coredump_filter: '
+        cat "$proc_dir/coredump_filter" 2>/dev/null || true
+        echo '--- selected process environment ---'
+        tr '\000' '\n' < "$proc_dir/environ" 2>/dev/null | \
+            grep -E '^(LD_PRELOAD|HYBRIS_EGLPLATFORM|MIR_SERVER_GRAPHICS_PLATFORM|EGL_PLATFORM|HYBRIS_ALLOCATOR|QT_OPENGL|QT_QPA_PLATFORM|MIR_SERVER_FILE|MIR_SOCKET|WAYLAND_DISPLAY|ANDROID_ROOT|DEVICEINFO_DEVICE_NAME|DEVICEINFO_DEVICE_PATH|DEVICEINFO_CONFIG_PATH|DEVICEINFO_DEBUG)=' || true
+        echo '--- mapped graphics / Hybris libraries ---'
+        grep -E '/(libtls-padding\.so|libdeviceinfo[^/]*|libEGL[^/]*|libGLES[^/]*|libIMGegl\.so|libGL[^/]*|libpq_cust[^/]*|libhybris[^/]*)' \
+            "$proc_dir/maps" 2>/dev/null || true
+        echo '===== END TARGET PROCESS ====='
+    } >> "$PROCESS_LOG_FILE"
+}
+
+watch_target_processes() {
+    previous_targets=''
+    while :; do
+        current_targets="$(ps -A -o pid=,comm= 2>/dev/null | \
+            awk '$2 == "lomiri" || $2 == "pulseaudio" || $2 == "lomiri-system-c" || $2 == "hfd-service" || $2 == "ayatana-indicat" { print $1 ":" $2 }' | \
+            tr '\n' ' ')"
+        for target in $current_targets; do
+            case " $previous_targets " in
+                *" $target "*) continue ;;
+            esac
+            capture_target_process "${target%%:*}" "${target#*:}"
+        done
+        previous_targets="$current_targets"
+        sleep 0.2
+    done
 }
 
 usb_snapshot() {
@@ -184,7 +248,22 @@ snapshot() {
     usb_snapshot
 }
 
-trap 'echo "diagnostics service stopping at uptime=$(cat /proc/uptime 2>/dev/null)"; sync -f "$LOG_FILE" 2>/dev/null || sync; exit 0' TERM INT HUP
+PROCESS_LOG_FILE="$LOG_DIR/process-$BOOT_ID.log"
+echo "gta7 process diagnostics started: boot_id=$BOOT_ID" >> "$PROCESS_LOG_FILE"
+watch_target_processes &
+WATCH_PID=$!
+stop_diagnostics() {
+    trap - TERM INT HUP
+    if [ -n "$WATCH_PID" ]; then
+        kill "$WATCH_PID" 2>/dev/null || true
+        wait "$WATCH_PID" 2>/dev/null || true
+    fi
+    echo "diagnostics service stopping at uptime=$(cat /proc/uptime 2>/dev/null)"
+    sync -f "$LOG_FILE" 2>/dev/null || sync
+    sync -f "$PROCESS_LOG_FILE" 2>/dev/null || sync
+    exit 0
+}
+trap 'stop_diagnostics' TERM INT HUP
 i=0
 while :; do
     snapshot "$i"
